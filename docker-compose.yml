@@ -22,7 +22,7 @@ services:
         source: local_pg_data
         target: /var/lib/postgresql/data
     ports:
-      - ${USASPENDING_DB_PORT:-5432}:5432
+      - ${USASPENDING_DB_HOST_PORT:-${USASPENDING_DB_PORT:-5432}}:5432
     environment:
       POSTGRES_USER: ${USASPENDING_DB_USER:-usaspending}
       POSTGRES_PASSWORD: ${USASPENDING_DB_PASSWORD:-usaspender}
@@ -137,6 +137,7 @@ services:
       ES_HOSTNAME: ${ES_HOSTNAME}
       TOGGLE_OTEL_CONSOLE_LOGGING: ${TOGGLE_OTEL_CONSOLE_LOGGING}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
 
   usaspending-bulk-download:
     profiles:

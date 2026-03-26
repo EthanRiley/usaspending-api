@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>USAspending AI Search</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f0f2f5;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    .header {
+      background: #112e51;
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    .header-logo { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+    .header-logo span { color: #5b9bd5; }
+    .header-subtitle {
+      font-size: 0.8rem; opacity: 0.65;
+      border-left: 1px solid rgba(255,255,255,0.25);
+      padding-left: 16px;
+    }
+    .header-link { margin-left: auto; color: rgba(255,255,255,0.7); font-size: 0.8rem; text-decoration: none; }
+    .header-link:hover { color: #fff; }
+
+    /* ── Messages ── */
+    #messages {
+      flex: 1; overflow-y: auto; padding: 28px 16px;
+      display: flex; flex-direction: column; gap: 20px; scroll-behavior: smooth;
+    }
+
+    /* ── Welcome ── */
+    .welcome { text-align: center; color: #555; padding: 48px 20px 24px; max-width: 640px; margin: 0 auto; }
+    .welcome h2 { font-size: 1.6rem; font-weight: 700; color: #112e51; margin-bottom: 10px; }
+    .welcome p { font-size: 0.95rem; line-height: 1.6; }
+    .examples { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 20px; }
+    .example-btn {
+      background: #fff; border: 1px solid #c5d6e8; border-radius: 20px;
+      padding: 7px 14px; font-size: 0.82rem; color: #1a4480; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .example-btn:hover { background: #e5eef8; border-color: #7bafd4; }
+
+    /* ── Chat rows ── */
+    .msg { display: flex; gap: 10px; max-width: 860px; margin: 0 auto; width: 100%; }
+    .msg.user { flex-direction: row-reverse; }
+    .avatar {
+      width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 0.75rem; font-weight: 700; color: #fff;
+    }
+    .msg.user .avatar { background: #1a4480; }
+    .msg.assistant .avatar { background: #2e6da4; }
+    .bubble-wrap { flex: 1; min-width: 0; }
+    .msg.user .bubble-wrap { display: flex; flex-direction: column; align-items: flex-end; }
+
+    .bubble {
+      padding: 12px 16px; border-radius: 14px; font-size: 0.92rem; line-height: 1.6; max-width: 100%;
+    }
+    .msg.user .bubble { background: #1a4480; color: #fff; border-bottom-right-radius: 4px; }
+    .msg.assistant .bubble {
+      background: #fff; color: #1b1b1b; border-bottom-left-radius: 4px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+    }
+
+    /* ── API call cards ── */
+    .api-calls { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+
+    .api-card { border: 1px solid #d8e4ee; border-radius: 10px; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+
+    /* Card header (always visible) */
+    .card-header {
+      display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+      background: #f5f8fc; border-bottom: 1px solid transparent;
+    }
+    .method-badge {
+      font-family: monospace; font-size: 0.72rem; font-weight: 700;
+      padding: 2px 7px; border-radius: 4px; color: #fff; flex-shrink: 0;
+    }
+    .method-badge.post { background: #2a6496; }
+    .method-badge.get  { background: #2e7d32; }
+    .endpoint-path { font-family: monospace; font-size: 0.82rem; color: #1b1b1b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Result badge */
+    .result-badge {
+      margin-left: auto; flex-shrink: 0; font-size: 0.72rem; font-weight: 600;
+      padding: 2px 8px; border-radius: 10px;
+    }
+    .result-badge.ok  { background: #d1fae5; color: #065f46; }
+    .result-badge.err { background: #fee2e2; color: #991b1b; }
+    .result-badge.pending { background: #e5e7eb; color: #6b7280; }
+
+    /* Tab bar */
+    .tab-bar {
+      display: flex; border-bottom: 1px solid #d8e4ee; background: #f9fbfd;
+    }
+    .tab {
+      padding: 8px 16px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+      border-bottom: 2px solid transparent; color: #6b7280;
+      transition: color 0.15s, border-color 0.15s;
+    }
+    .tab:hover { color: #1a4480; }
+    .tab.active { color: #1a4480; border-bottom-color: #1a4480; }
+
+    /* Tab panels */
+    .tab-panel { display: none; padding: 14px; }
+    .tab-panel.active { display: block; }
+
+    /* Description */
+    .call-description { font-size: 0.84rem; color: #444; margin-bottom: 10px; }
+
+    /* Code blocks */
+    .code-wrap { position: relative; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      background: #374151; color: #d1d5db; border: none;
+      padding: 3px 10px; border-radius: 4px; font-size: 0.72rem; cursor: pointer;
+    }
+    .copy-btn:hover { background: #4b5563; }
+    pre {
+      background: #1e1e2e; color: #cdd6f4; padding: 14px; border-radius: 8px;
+      overflow-x: auto; font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 0.78rem; line-height: 1.6; white-space: pre;
+    }
+
+    /* Results panel */
+    .results-meta { font-size: 0.82rem; color: #555; margin-bottom: 10px; }
+    .results-meta strong { color: #1b1b1b; }
+    .chart-wrap { width: 100%; margin-bottom: 14px; border-radius: 6px; overflow: hidden; border: 1px solid #dde3ea; background: #fff; }
+
+    /* Data table */
+    .data-table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+    th {
+      background: #1a4480; color: #fff; text-align: left;
+      padding: 7px 10px; font-weight: 600; white-space: nowrap;
+    }
+    td { padding: 6px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    tr:hover td { background: #eff6ff; }
+
+    /* Error result */
+    .result-error { background: #fff5f5; border: 1px solid #fca5a5; border-radius: 6px; padding: 12px; color: #b91c1c; font-size: 0.82rem; }
+
+    /* Raw JSON toggle */
+    .toggle-raw { font-size: 0.75rem; color: #6b7280; cursor: pointer; margin-top: 10px; display: inline-block; }
+    .toggle-raw:hover { color: #1a4480; text-decoration: underline; }
+    .raw-json { display: none; margin-top: 8px; }
+    .raw-json.open { display: block; }
+
+    /* ── Loading ── */
+    .loading-bubble {
+      background: #fff; border-radius: 14px; border-bottom-left-radius: 4px;
+      padding: 14px 18px; box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+      display: flex; gap: 6px; align-items: center;
+    }
+    .dot { width: 8px; height: 8px; background: #9ca3af; border-radius: 50%; animation: pulse 1.4s infinite ease-in-out; }
+    .dot:nth-child(2) { animation-delay: 0.2s; }
+    .dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes pulse { 0%,80%,100% { transform:scale(0.75); opacity:0.5; } 40% { transform:scale(1); opacity:1; } }
+
+    /* ── Error bubble ── */
+    .error-bubble {
+      background: #fff5f5; border: 1px solid #fca5a5; color: #b91c1c;
+      padding: 12px 16px; border-radius: 14px; border-bottom-left-radius: 4px; font-size: 0.88rem;
+    }
+
+    /* ── Input ── */
+    .input-area { flex-shrink: 0; padding: 14px 16px; background: #fff; border-top: 1px solid #dde4ee; }
+    .input-row { display: flex; gap: 10px; max-width: 860px; margin: 0 auto; }
+    #question-input {
+      flex: 1; padding: 11px 16px; border: 2px solid #c5d6e8; border-radius: 10px;
+      font-size: 0.95rem; outline: none; transition: border-color 0.15s; color: #1b1b1b;
+    }
+    #question-input:focus { border-color: #1a4480; }
+    #question-input::placeholder { color: #9ca3af; }
+    #send-btn {
+      padding: 11px 22px; background: #1a4480; color: #fff; border: none;
+      border-radius: 10px; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+    }
+    #send-btn:hover:not(:disabled) { background: #112e51; }
+    #send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .hint { text-align: center; font-size: 0.72rem; color: #9ca3af; margin-top: 8px; }
+  </style>
+</head>
+<body>
+
+  <header class="header">
+    <div class="header-logo">USA<span>spending</span></div>
+    <div class="header-subtitle">AI-Powered Federal Spending Search</div>
+    <a class="header-link" href="/docs/endpoints">API Docs →</a>
+  </header>
+
+  <div id="messages">
+    <div class="welcome" id="welcome">
+      <h2>Ask about federal spending</h2>
+      <p>Ask any question about U.S. federal contracts, grants, loans, agencies, or recipients.
+         I'll answer in plain English, show the curl command, and fetch live results from the USAspending API.</p>
+      <div class="examples">
+        <button class="example-btn" data-q="Who are the top 10 recipients of federal contracts?">Top 10 contractors</button>
+        <button class="example-btn" data-q="How much did the Department of Defense spend on contracts in FY2023?">DoD contract spending FY2023</button>
+        <button class="example-btn" data-q="Which states received the most COVID relief funding?">COVID relief by state</button>
+        <button class="example-btn" data-q="Show me grants awarded to universities in California in FY2022">CA university grants FY2022</button>
+        <button class="example-btn" data-q="What is the spending trend for infrastructure contracts since 2020?">Infrastructure spending trend</button>
+        <button class="example-btn" data-q="Which agencies awarded the most IT contracts last fiscal year?">Top IT contracting agencies</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="input-area">
+    <div class="input-row">
+      <input id="question-input" type="text" placeholder="Ask a question about federal spending…" autocomplete="off">
+      <button id="send-btn">Ask</button>
+    </div>
+    <p class="hint">Press Enter to submit · Live data fetched from api.usaspending.gov</p>
+  </div>
+
+  <script>
+    const messagesEl = document.getElementById('messages');
+    const inputEl    = document.getElementById('question-input');
+    const sendBtn    = document.getElementById('send-btn');
+    const welcomeEl  = document.getElementById('welcome');
+    const history    = [];
+
+    document.querySelectorAll('.example-btn').forEach(btn => {
+      btn.addEventListener('click', () => { inputEl.value = btn.dataset.q; submit(); });
+    });
+    inputEl.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } });
+    sendBtn.addEventListener('click', submit);
+
+    function submit() {
+      const q = inputEl.value.trim();
+      if (!q || sendBtn.disabled) return;
+      inputEl.value = '';
+      sendQuestion(q);
+    }
+
+    async function sendQuestion(question) {
+      if (welcomeEl) welcomeEl.remove();
+      appendUserMsg(question);
+      const loadingEl = appendLoading();
+      setDisabled(true);
+
+      try {
+        const res = await fetch('/api/v2/agenticsearch/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+          body: JSON.stringify({ question, conversation_history: history }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+
+        loadingEl.remove();
+        appendAssistantMsg(data.answer, data.api_calls || []);
+        history.push({ role: 'user', content: question });
+        history.push({ role: 'assistant', content: data.answer });
+      } catch (err) {
+        loadingEl.remove();
+        appendErrorMsg(err.message);
+      } finally {
+        setDisabled(false);
+        inputEl.focus();
+      }
+    }
+
+    // ── DOM builders ──
+
+    function appendUserMsg(text) {
+      const msg = el('div', 'msg user');
+      msg.innerHTML = `<div class="avatar">You</div><div class="bubble-wrap"><div class="bubble">${escHtml(text)}</div></div>`;
+      messagesEl.appendChild(msg);
+      scrollBottom();
+    }
+
+    function appendAssistantMsg(answer, apiCalls) {
+      const msg = el('div', 'msg assistant');
+      const cards = apiCalls.map((call, i) => buildCard(call, i)).join('');
+      msg.innerHTML = `
+        <div class="avatar">AI</div>
+        <div class="bubble-wrap">
+          <div class="bubble">${fmt(answer)}</div>
+          ${cards ? `<div class="api-calls">${cards}</div>` : ''}
+        </div>`;
+
+      // Wire up tab clicks
+      msg.querySelectorAll('.tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          const card = tab.closest('.api-card');
+          card.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+          card.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+          tab.classList.add('active');
+          card.querySelector(`.tab-panel[data-tab="${tab.dataset.tab}"]`).classList.add('active');
+        });
+      });
+
+      // Copy buttons
+      msg.querySelectorAll('.copy-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          navigator.clipboard.writeText(btn.dataset.text).then(() => {
+            const orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            setTimeout(() => btn.textContent = orig, 1500);
+          });
+        });
+      });
+
+      // Raw JSON toggles
+      msg.querySelectorAll('.toggle-raw').forEach(tog => {
+        tog.addEventListener('click', () => {
+          const raw = tog.nextElementSibling;
+          raw.classList.toggle('open');
+          tog.textContent = raw.classList.contains('open') ? '▲ Hide raw JSON' : '▼ Show raw JSON';
+        });
+      });
+
+      messagesEl.appendChild(msg);
+
+      // Render Plotly charts into placeholder divs now that they're in the DOM
+      msg.querySelectorAll('.chart-wrap[data-chart-rows]').forEach(placeholder => {
+        try {
+          const rows = JSON.parse(placeholder.dataset.chartRows);
+          placeholder.style.height = '280px';
+          delete placeholder.dataset.chartRows;
+          const labels = rows.map(r => timePeriodLabel(r.time_period));
+          const seriesKeys = AMOUNT_KEYS.filter(k => rows.some(r => r[k] != null && !isNaN(Number(r[k]))));
+          if (seriesKeys.length === 0) {
+            Object.keys(rows[0]).forEach(k => {
+              if (k !== 'time_period' && !isNaN(Number(rows[0][k]))) seriesKeys.push(k);
+            });
+          }
+          if (seriesKeys.length === 0) return;
+          const palette = ['#2e8540', '#5b9bd5', '#fdb81e', '#e59393', '#8ba6ca', '#4773aa'];
+          const isCount = seriesKeys[0].includes('count');
+          const allYValues = seriesKeys.flatMap(k => rows.map(r => r[k] != null ? Number(r[k]) : null));
+          const yTicks = makeYAxisTicks(allYValues, isCount);
+          const traces = seriesKeys.map((key, i) => ({
+            x: labels,
+            y: rows.map(r => r[key] != null ? Number(r[key]) : null),
+            type: 'scatter', mode: 'lines+markers',
+            name: key.replace(/_/g, ' '),
+            line:   { color: palette[i % palette.length], width: i === 0 ? 3 : 2 },
+            marker: { color: palette[i % palette.length], size:  i === 0 ? 7 : 5 },
+            hovertemplate: yTicks.hovertemplate,
+          }));
+          const layout = {
+            paper_bgcolor: '#ffffff', plot_bgcolor: '#f8fafc',
+            font: { family: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', size: 12, color: '#1b1b1b' },
+            margin: { t: 20, r: 20, b: 60, l: 80 },
+            xaxis: { tickfont: { size: 11, color: '#555' }, gridcolor: '#dde3ea', linecolor: '#dde3ea' },
+            yaxis: { gridcolor: '#dde3ea', linecolor: '#dde3ea', tickfont: { size: 11, color: '#555' },
+                     tickvals: yTicks.tickvals, ticktext: yTicks.ticktext },
+            legend: { orientation: 'h', y: -0.18, font: { size: 11 } },
+            hoverlabel: { bgcolor: '#112e51', font: { color: '#fff', size: 12 } },
+          };
+          Plotly.newPlot(placeholder, traces, layout, { responsive: true, displayModeBar: false });
+        } catch(e) { console.error('Chart render error', e); }
+      });
+
+      scrollBottom();
+    }
+
+    function buildCard(call, index) {
+      const method     = (call.method || 'POST').toUpperCase();
+      const methodCls  = method.toLowerCase();
+      const endpoint   = call.endpoint || '';
+      const payload    = call.payload || {};
+      const curl       = call.curl || '';
+      const results    = call.results || {};
+      const isFirst    = index === 0;
+
+      // Result badge
+      let badgeHtml = '';
+      if (results.error) {
+        badgeHtml = `<span class="result-badge err">Error</span>`;
+      } else if (results.status) {
+        const count = results.result_count != null ? ` · ${results.result_count} rows` : '';
+        badgeHtml = `<span class="result-badge ok">${results.status}${count}</span>`;
+      } else {
+        badgeHtml = `<span class="result-badge pending">No data</span>`;
+      }
+
+      // Payload JSON panel
+      const payloadJson  = JSON.stringify(payload, null, 2);
+      const payloadPanel = `
+        <div class="tab-panel" data-tab="payload">
+          <p class="call-description">${escHtml(call.description || '')}</p>
+          <div class="code-wrap">
+            <button class="copy-btn" data-text="${escAttr(payloadJson)}">Copy JSON</button>
+            <pre>${escHtml(payloadJson)}</pre>
+          </div>
+        </div>`;
+
+      // Curl panel
+      const curlPanel = `
+        <div class="tab-panel" data-tab="curl">
+          <div class="code-wrap">
+            <button class="copy-btn" data-text="${escAttr(curl)}">Copy</button>
+            <pre>${escHtml(curl)}</pre>
+          </div>
+        </div>`;
+
+      // Results panel
+      const resultsPanel = buildResultsPanel(results, true);
+
+      return `
+        <div class="api-card">
+          <div class="card-header">
+            <span class="method-badge ${methodCls}">${method}</span>
+            <span class="endpoint-path">${escHtml(endpoint)}</span>
+            ${badgeHtml}
+          </div>
+          <div class="tab-bar">
+            <div class="tab${isFirst ? ' active' : ''}" data-tab="results">Results</div>
+            <div class="tab" data-tab="payload">Payload</div>
+            <div class="tab" data-tab="curl">curl</div>
+          </div>
+          ${resultsPanel}
+          ${payloadPanel}
+          ${curlPanel}
+        </div>`;
+    }
+
+    function buildResultsPanel(results, active = false) {
+      let inner = '';
+
+      if (results.error) {
+        const errText = typeof results.error === 'object'
+          ? JSON.stringify(results.error, null, 2)
+          : String(results.error);
+        inner = `<div class="result-error"><strong>Error:</strong> ${escHtml(errText)}</div>`;
+      } else if (results.data) {
+        const data    = results.data;
+        const rows    = data.results;
+        const total   = results.total;
+        const count   = results.result_count;
+
+        // Meta line
+        let meta = '';
+        if (count != null) {
+          meta = `Showing <strong>${count}</strong> result${count !== 1 ? 's' : ''}`;
+          if (total != null && total > count) meta += ` of <strong>${total.toLocaleString()}</strong> total`;
+        }
+        if (meta) inner += `<p class="results-meta">${meta}</p>`;
+
+        // Chart + table for time-series data; plain table otherwise
+        if (Array.isArray(rows) && rows.length > 0) {
+          if (isTimeSeries(rows)) {
+            // Placeholder div — chart is injected after the node is in the DOM
+            inner += `<div class="chart-wrap" data-chart-rows="${escAttr(JSON.stringify(rows))}"></div>`;
+          }
+          inner += buildTable(rows);
+        } else if (typeof data === 'object') {
+          // Non-list response — just show key/value summary
+          const topKeys = Object.keys(data).filter(k => k !== 'results' && k !== 'messages' && k !== 'page_metadata');
+          if (topKeys.length) {
+            inner += `<div class="data-table-wrap"><table><tr>${topKeys.map(k => `<th>${escHtml(k)}</th>`).join('')}</tr>` +
+              `<tr>${topKeys.map(k => `<td>${escHtml(String(data[k] ?? ''))}</td>`).join('')}</tr></table></div>`;
+          }
+        }
+
+        // Raw JSON toggle
+        const rawJson = JSON.stringify(data, null, 2);
+        inner += `<span class="toggle-raw">▼ Show raw JSON</span>
+                  <div class="raw-json"><div class="code-wrap">
+                    <button class="copy-btn" data-text="${escAttr(rawJson)}">Copy</button>
+                    <pre>${escHtml(rawJson)}</pre>
+                  </div></div>`;
+      } else {
+        inner = '<p class="results-meta" style="color:#9ca3af">No results returned.</p>';
+      }
+
+      return `<div class="tab-panel${active ? ' active' : ''}" data-tab="results">${inner}</div>`;
+    }
+
+    // ── Chart helpers ──
+
+    // Returns { tickvals, ticktext, hovertemplate } for a y-axis given raw values.
+    // Produces abbreviated labels like "$1.2B", "$450M", "12K", etc.
+    function makeYAxisTicks(allValues, isCount) {
+      const pos = allValues.filter(v => v != null && isFinite(v) && v >= 0);
+      if (pos.length === 0) return {};
+      const maxVal = Math.max(...pos);
+      if (maxVal === 0) return {};
+
+      let scale, suffix;
+      if      (maxVal >= 1e12) { scale = 1e12; suffix = 'T'; }
+      else if (maxVal >= 1e9)  { scale = 1e9;  suffix = 'B'; }
+      else if (maxVal >= 1e6)  { scale = 1e6;  suffix = 'M'; }
+      else if (maxVal >= 1e3)  { scale = 1e3;  suffix = 'K'; }
+      else                     { scale = 1;    suffix = '';  }
+
+      // Generate 5 evenly-spaced ticks from 0 to a nice ceiling
+      const rawMax   = maxVal / scale;
+      const niceMax  = Math.ceil(rawMax / 5) * 5 || 5;
+      const step     = niceMax / 5;
+      const tickvals = Array.from({ length: 6 }, (_, i) => i * step * scale);
+      const prefix   = isCount ? '' : '$';
+      const ticktext = tickvals.map(v => {
+        const n = v / scale;
+        const s = n % 1 === 0 ? n.toFixed(0) : n.toFixed(1);
+        return `${prefix}${s}${suffix}`;
+      });
+      const hovertemplate = isCount
+        ? '%{y:,.0f}<extra></extra>'
+        : '%{y:$,.2f}<extra></extra>';
+      return { tickvals, ticktext, hovertemplate };
+    }
+
+    // Returns true if the results array looks like time-series data
+    // (each row has a time_period object and at least one numeric value).
+    function isTimeSeries(rows) {
+      if (!Array.isArray(rows) || rows.length === 0) return false;
+      return rows.every(r => r.time_period && typeof r.time_period === 'object');
+    }
+
+    // Extract the label string from a time_period object.
+    function timePeriodLabel(tp) {
+      if (tp.fiscal_year)  return `FY${tp.fiscal_year}`;
+      if (tp.calendar_year) return String(tp.calendar_year);
+      if (tp.quarter)       return `FY${tp.fiscal_year || ''} Q${tp.quarter}`;
+      if (tp.month)         return `${tp.fiscal_year || ''}-${String(tp.month).padStart(2,'0')}`;
+      return JSON.stringify(tp);
+    }
+
+    // Numeric keys we'll try to plot (in preference order).
+    const AMOUNT_KEYS = [
+      'aggregated_amount','obligated_amount','outlay_amount',
+      'Award_Obligations','Grant_Obligations','Contract_Obligations',
+      'new_award_count_in_period',
+    ];
+
+    function buildTable(rows) {
+      // Collect all keys across rows (first 5 rows for key discovery)
+      const keySet = new Set();
+      rows.slice(0, 5).forEach(r => Object.keys(r).forEach(k => keySet.add(k)));
+      // Prefer common display keys first
+      const preferred = ['name','code','amount','total_outlays','Award ID','Award Amount',
+        'Recipient Name','Awarding Agency','Start Date','End Date','Description',
+        'aggregated_amount','display_name','shape_code','fiscal_year'];
+      const keys = [...preferred.filter(k => keySet.has(k)), ...[...keySet].filter(k => !preferred.includes(k))].slice(0, 10);
+
+      const header = keys.map(k => `<th>${escHtml(k)}</th>`).join('');
+      const body   = rows.map(row =>
+        `<tr>${keys.map(k => {
+          const v = row[k];
+          const display = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+          // Format dollar amounts
+          const isAmt = k.toLowerCase().includes('amount') || k.toLowerCase().includes('outlay') || k.toLowerCase().includes('obligation');
+          const fmt   = isAmt && !isNaN(parseFloat(display)) ? '$' + parseFloat(display).toLocaleString(undefined, {minimumFractionDigits:0, maximumFractionDigits:0}) : display;
+          return `<td title="${escAttr(display)}">${escHtml(fmt)}</td>`;
+        }).join('')}</tr>`
+      ).join('');
+
+      return `<div class="data-table-wrap"><table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>`;
+    }
+
+    function appendLoading() {
+      const msg = el('div', 'msg assistant');
+      msg.innerHTML = `<div class="avatar">AI</div><div class="bubble-wrap"><div class="loading-bubble"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div></div>`;
+      messagesEl.appendChild(msg);
+      scrollBottom();
+      return msg;
+    }
+
+    function appendErrorMsg(errText) {
+      const msg = el('div', 'msg assistant');
+      msg.innerHTML = `<div class="avatar">AI</div><div class="bubble-wrap"><div class="error-bubble">⚠ ${escHtml(errText)}</div></div>`;
+      messagesEl.appendChild(msg);
+      scrollBottom();
+    }
+
+    // ── Utilities ──
+
+    function el(tag, cls) { const e = document.createElement(tag); if (cls) e.className = cls; return e; }
+    function scrollBottom() { messagesEl.scrollTop = messagesEl.scrollHeight; }
+    function setDisabled(v) { sendBtn.disabled = v; inputEl.disabled = v; }
+    function fmt(text) { return escHtml(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>'); }
+    function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function escAttr(s) { return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+    function getCookie(name) { const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : ''; }
+  </script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+{% extends "admin/change_list.html" %}
+
+{% block content %}
+{% if search_stats %}
+<div style="
+  background: #1a1a2e;
+  color: #e0e0e0;
+  border-radius: 6px;
+  padding: 20px 24px;
+  margin-bottom: 20px;
+  display: flex;
+  gap: 32px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+">
+  <div>
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#888;margin-bottom:4px">Total Searches</div>
+    <div style="font-size:32px;font-weight:700;color:#fff">{{ search_stats.total_searches }}</div>
+  </div>
+
+  <div>
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#888;margin-bottom:4px">Errors</div>
+    <div style="font-size:32px;font-weight:700;color:{% if search_stats.error_count > 0 %}#e74c3c{% else %}#2ecc71{% endif %}">
+      {{ search_stats.error_count }}
+    </div>
+    <div style="font-size:12px;color:#aaa">{{ search_stats.error_rate }} error rate</div>
+  </div>
+
+  <div>
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#888;margin-bottom:4px">Avg Latency</div>
+    <div style="font-size:32px;font-weight:700;color:#fff">{{ search_stats.avg_latency }}</div>
+  </div>
+
+  {% if search_stats.top_endpoints %}
+  <div style="margin-left:auto">
+    <div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#888;margin-bottom:10px">Top Routed Endpoints</div>
+    {% for key, count in search_stats.top_endpoints %}
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+      <span style="
+        background:#0066cc;color:#fff;padding:2px 8px;
+        border-radius:3px;font-size:11px;font-family:monospace;
+        {% if key|slice:':8' == 'disaster' %}background:#c0392b{% endif %}
+        {% if key|slice:':6' == 'agency' %}background:#27ae60{% endif %}
+        {% if key|slice:':12' == 'autocomplete' %}background:#8e44ad{% endif %}
+      ">{{ key }}</span>
+      <span style="color:#ccc;font-size:13px">{{ count }}×</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{{ block.super }}
+{% endblock %}

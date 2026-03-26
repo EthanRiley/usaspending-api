@@ -15,14 +15,17 @@ Including another URLconf
 """
 
 from django.conf.urls.static import static
+from django.contrib import admin
 from django.urls import include, re_path
 from usaspending_api import settings
 from usaspending_api import views as views
+from usaspending_api.agenticsearch.v2.views import AgenticSearchPageView
 from usaspending_api.common.views import MarkdownView
 
 
 urlpatterns = [
     re_path(r"^$", MarkdownView.as_view(markdown="landing_page.md")),
+    re_path(r"^admin/", admin.site.urls),
     re_path(r"^api-auth/", include("rest_framework.urls", namespace="rest_framework")),
     re_path(r"^api/v1/accounts/", include("usaspending_api.accounts.urls")),
     re_path(r"^api/v1/awards/", include("usaspending_api.awards.v1.urls_awards")),
@@ -49,10 +52,12 @@ urlpatterns = [
     re_path(r"^api/v2/recipient/", include("usaspending_api.recipient.v2.urls")),
     re_path(r"^api/v2/references/", include("usaspending_api.references.v2.urls")),
     re_path(r"^api/v2/reporting/", include("usaspending_api.reporting.v2.urls")),
+    re_path(r"^api/v2/agenticsearch/", include("usaspending_api.agenticsearch.v2.urls")),
     re_path(r"^api/v2/search/", include("usaspending_api.search.v2.urls")),
     re_path(r"^api/v2/spending/", include("usaspending_api.spending_explorer.v2.urls")),
     re_path(r"^api/v2/subawards/", include("usaspending_api.awards.v2.urls_subawards")),
     re_path(r"^api/v2/transactions/", include("usaspending_api.awards.v2.urls_transactions")),
+    re_path(r"^agenticsearch/", AgenticSearchPageView.as_view()),
     re_path(r"^docs/", include("usaspending_api.api_docs.urls")),
     re_path(r"^status/", views.StatusView.as_view()),
 ] + static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
