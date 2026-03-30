@@ -1,5 +1,9 @@
 # CLAUDE.md — USAspending API
 
+## Claude Behaviour Rules
+
+- **Never** include `Co-Authored-By: Claude` or any Anthropic attribution in git commit messages.
+
 ## Project Overview
 
 This is the **USAspending API**, the backend powering [usaspending.gov](https://www.usaspending.gov). It is a Django REST Framework application that provides public access to all U.S. federal spending data as required by the DATA Act. The data includes contracts, grants, loans, direct payments, and other financial assistance awards made by the federal government.
@@ -646,9 +650,12 @@ usaspending_api/
 The agentic search feature lives in `usaspending_api/agenticsearch/` and is accessible at:
 
 - **Chat UI:** `GET /agenticsearch/` — serves `templates/agenticsearch.html`
-- **API endpoint:** `POST /api/v2/agenticsearch/` — JSON request/response
+- **Standard API:** `POST /api/v2/agenticsearch/` — two-agent chain (router + executor)
+- **Tool Use API:** `POST /api/v2/agenticsearch/tool/` — `SearchAssistant` tool-use loop
 
-### Request Format
+The chat UI has a **Standard / Tool Use** toggle that switches which endpoint is called.
+
+### Request Format (both endpoints)
 
 ```json
 {
@@ -662,7 +669,7 @@ The agentic search feature lives in `usaspending_api/agenticsearch/` and is acce
 
 `conversation_history` is optional; include prior turns for multi-turn follow-ups.
 
-### Response Format
+### Response Format (both endpoints)
 
 ```json
 {
@@ -681,20 +688,27 @@ The agentic search feature lives in `usaspending_api/agenticsearch/` and is acce
 }
 ```
 
-### Two-Agent Chain
+---
+
+## Standard Endpoint — Two-Agent Chain
 
 **Step 1 — Router (Claude Haiku `claude-haiku-4-5-20251001`):**
 - Input: user question **+ full conversation history** + endpoint registry (28 keys with descriptions)
 - Output: `{"endpoints": ["key1", "key2"]}` (1–3 keys)
 - Fast and cheap; selects which endpoints are relevant
-- Conversation history is included so follow-up questions ("give me 50 results", "break that down by state") route correctly without needing to repeat context
-- Response parsing extracts the JSON object by finding `{...}` boundaries — handles markdown fences, trailing prose, and other formatting the model may add despite instructions
+- Conversation history is included so follow-up questions route correctly without needing to repeat context
+- Response parsing extracts the JSON object by finding `{...}` boundaries — handles markdown fences, trailing prose, and other formatting
 
 **Step 2 — Executor (Claude Sonnet `claude-sonnet-4-6`):**
-- Input: question + conversation history + current date context + CLAUDE.md domain reference + API contract docs for routed endpoints
+- Input: question + conversation history + cached system prompt (static instructions + full CLAUDE.md) + dynamic block (current date + endpoint contract docs)
 - Output: `{"answer": "...", "api_calls": [...]}`
 - Constructs accurate payloads using contract docs as source of truth
-- Current date + fiscal year are injected at request time via `_current_date_context()` to prevent the model from defaulting to stale date ranges
+- System prompt uses **Anthropic prompt caching** (two cached blocks) to reduce input token cost ~10x on cache hits
+
+**Prompt Caching Structure:**
+- Block 1 (cached): static role + response format + rules
+- Block 2 (cached): full CLAUDE.md domain reference
+- Block 3 (dynamic, not cached): current date + endpoint contract docs for this request
 
 **Step 3 — API Execution:**
 - Each api_call from the executor is executed live against `https://api.usaspending.gov`
@@ -704,13 +718,41 @@ The agentic search feature lives in `usaspending_api/agenticsearch/` and is acce
 - Every request is persisted to the `SearchLog` DB table
 - Router JSON parse failures are logged as errors (`had_error=True`) with the raw response in `error_detail` — they are **not** silently swallowed
 
+---
+
+## Tool Use Endpoint — SearchAssistant Loop
+
+A hybrid agent pattern: Claude handles intent and filter reasoning; traditional software handles reliable data lookup and schema validation.
+
+**Models + Classes (mirror the coworker's notebook conventions):**
+- `AIModel` enum — model IDs
+- `AIToolDescription` dataclass — tool name, description, input_schema
+- `AITool` dataclass — description, function, logging
+- `Location` Pydantic model — location filter fields
+- `AdvancedSearchFilter` Pydantic model — keywords + locations
+- `SearchAssistant` class — runs the tool-use loop
+- `search_for_location` / `create_advanced_search_filter` — `AITool` instances
+
+**Loop (Claude Haiku `claude-haiku-4-5-20251001`):**
+1. Model receives question + conversation history + two tools
+2. If a location is mentioned → calls `search_for_location` → hits `/api/v2/autocomplete/location/` → normalizes country names to ISO codes and state names to abbreviations via `location_data.py`
+3. Calls `create_advanced_search_filter` with resolved locations + keywords → hits `/api/v2/search/spending_by_award/`
+4. Model writes plain-English answer → `stop_reason == "end_turn"`
+5. Max 10 iterations as a safety cap
+
+**Key difference from Standard:** Location codes come from real API data (not model memory), making filters more reliable. However it only has access to `spending_by_award` — no aggregates, trends, or geography breakdowns.
+
+**Frontend filtering:** All intermediate calls (autocomplete lookups, 0-row attempts) are logged to the DB but only the final `spending_by_award` result is returned to the frontend.
+
+---
+
 ### Endpoint Registry
 
 28 endpoints are registered in `_ENDPOINT_REGISTRY` in `views.py`. Keys map to `(description, contract_path)` tuples covering all major search, agency, disaster, autocomplete, federal account, and download endpoints.
 
 ### SearchLog Model
 
-Every search is logged to the `agenticsearch_searchlog` table with:
+Every search (both endpoints) is logged to the `agenticsearch_searchlog` table with:
 
 | Field | Description |
 |-------|-------------|
@@ -745,6 +787,7 @@ The `SearchLogAdmin` at `/admin/agenticsearch/searchlog/` provides:
 
 ### Chat UI (`agenticsearch.html`)
 
+- **Mode toggle:** Standard / Tool Use segmented control above the input — switches which API endpoint is called
 - **Tab order:** Results → Payload → curl (results shown first by default)
 - **Plotly time-series charts:** When the results array contains `time_period` objects (e.g. `spending_over_time`, `new_awards_over_time`), a Plotly line chart is rendered above the data table
   - Primary series line is **green** (`#2e8540`); additional series use the site's blue/gold palette
@@ -756,11 +799,13 @@ The `SearchLogAdmin` at `/admin/agenticsearch/searchlog/` provides:
 ### Key Design Decisions
 
 - **Router uses Haiku** for speed/cost; **executor uses Sonnet** for reasoning quality
+- **Prompt caching** on executor: two static blocks (instructions + CLAUDE.md) are cached server-side, reducing Sonnet input cost ~10x on cache hits. Cache TTL is 5 minutes per API key.
 - **Contract-driven prompts:** API Blueprint docs injected at runtime to prevent hallucinations about endpoint schemas
 - **Live API execution:** Calls real `api.usaspending.gov` — not mocked
 - **`verify=False`** on outbound requests to allow VPN/proxy SSL inspection in dev environments; `-k` added to generated curl commands for the same reason
 - **CSRF protection** in the chat UI via cookie-based `X-CSRFToken` header
-- **Multi-turn conversation** history is maintained client-side and passed to **both** the router and executor each turn
+- **Multi-turn conversation** history is maintained client-side and passed to **both** agents each turn
 - **Current date injected at request time** — prevents model from defaulting to stale fiscal years
+- **Tool Use is a hybrid agent:** location resolution uses real API data (deterministic), Claude only handles intent + filter reasoning
 
 Each module follows the pattern: `urls.py` → view class (inherits `APIView`) → filter/serializer logic.

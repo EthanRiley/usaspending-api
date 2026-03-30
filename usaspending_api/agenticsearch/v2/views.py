@@ -1,15 +1,21 @@
+import dataclasses
 import json
 import logging
 import shlex
 import time
+from dataclasses import dataclass, field as dc_field
 from datetime import date
+from enum import Enum
 from pathlib import Path
+from typing import Any, Callable
 
 import anthropic
 import certifi
 import requests as http_requests
 from django.conf import settings
 from django.views.generic import TemplateView
+from pydantic import BaseModel as PydanticBaseModel
+from pydantic import Field as PydanticField
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -163,56 +169,47 @@ Rules:
 """
 
 # ── Executor agent ────────────────────────────────────────────────────────────
+# The system prompt is split into three blocks for prompt caching:
+#   Block 1 (cached): static role + response format + rules — never changes
+#   Block 2 (cached): full CLAUDE.md domain reference — never changes
+#   Block 3 (dynamic): current date + endpoint docs — changes per request
 
-_EXECUTOR_SYSTEM_PROMPT = """You are an AI assistant for the USAspending.gov API. You help users query U.S. federal spending data by answering their questions in plain English and providing the exact API calls needed to retrieve that data.
-
-## Current Date
-
-{date_context}
-
-## Domain Reference
-
-{claude_md}
-
-## Authoritative Endpoint Documentation
-
-The following API contracts are the exact schemas for the endpoints relevant to this question. Use these as the definitive reference for request structure and available fields.
-
-{endpoint_docs}
+_EXECUTOR_STATIC_INSTRUCTIONS = """You are an AI assistant for the USAspending.gov API. You help users query U.S. federal spending data by answering their questions in plain English and providing the exact API calls needed to retrieve that data.
 
 ## Response Format
 
 You must always respond with a single valid JSON object. No markdown fences, no extra text — only the JSON object.
 
-{{
+{
   "answer": "A clear, helpful plain-English answer to the user's question. Explain what the data shows, what filters are being applied, and any important caveats (e.g. fiscal year definitions, data availability).",
   "api_calls": [
-    {{
+    {
       "description": "A short description of what this specific call retrieves",
       "method": "POST",
       "endpoint": "/api/v2/search/spending_by_award/",
-      "payload": {{
-        "filters": {{
+      "payload": {
+        "filters": {
           "award_type_codes": ["A", "B", "C", "D"],
-          "time_period": [{{"start_date": "2022-10-01", "end_date": "2023-09-30"}}]
-        }},
+          "time_period": [{"start_date": "2022-10-01", "end_date": "2023-09-30"}]
+        },
         "fields": ["Award ID", "Recipient Name", "Award Amount", "Awarding Agency"],
         "limit": 10,
         "page": 1,
         "sort": "Award Amount",
         "order": "desc"
-      }}
-    }}
+      }
+    }
   ]
-}}
+}
 
 Rules:
 - Include all api_calls required to fully answer the question (sometimes 1, sometimes 2–3).
 - For GET endpoints, put query parameters in the payload object (they will be used as query string params).
 - Prefer v2 endpoints over v1.
 - Always use realistic, correct filter values — not placeholder text.
+- IMPORTANT: The earliest valid `start_date` for search endpoints is `2007-10-01` (FY2008). Never use a start_date before this. If the user asks for "last 20 years" or a range that would go earlier, clamp the start to `2007-10-01`.
 - If the question cannot be answered with a specific API call (e.g. a definition question), return an empty api_calls array.
-- The base URL for all endpoints is https://api.usaspending.gov.
+- The `endpoint` field must be a path only (e.g. `/api/v2/search/spending_by_award`) — never a full URL. Do NOT include `https://api.usaspending.gov` in the endpoint field.
 - Keep limit to 10 or less so results load quickly.
 - CRITICAL: For spending_by_award and spending_by_transaction, award_type_codes must come from ONLY ONE group — never mix groups in the same call. The groups are:
     Contracts: ["A","B","C","D"]
@@ -222,8 +219,7 @@ Rules:
     Loans: ["07","08"]
     Other Assistance: ["09","11","-1"]
   If a question spans multiple groups (e.g. "all assistance"), make one call per group OR use spending_by_category which accepts mixed types.
-- For spending_by_award, always include a "fields" array. Use the contract documentation above to select valid fields for the award types being queried.
-"""
+- For spending_by_award, always include a "fields" array. Use the contract documentation above to select valid fields for the award types being queried."""
 
 
 def _build_router_prompt() -> str:
@@ -251,7 +247,14 @@ def _current_date_context() -> str:
     )
 
 
-def _build_executor_prompt(endpoint_keys: list[str]) -> str:
+def _build_executor_prompt(endpoint_keys: list[str]) -> list[dict]:
+    """
+    Build the executor system prompt as a list of content blocks for prompt caching.
+
+    Block 1 (cached): static role + response format + rules
+    Block 2 (cached): full CLAUDE.md domain reference
+    Block 3 (dynamic): current date + endpoint docs for this specific request
+    """
     try:
         claude_md = _CLAUDE_MD_PATH.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -268,11 +271,30 @@ def _build_executor_prompt(endpoint_keys: list[str]) -> str:
 
     endpoint_docs = "\n\n---\n\n".join(docs_sections) if docs_sections else "(No specific endpoint documentation loaded.)"
 
-    return _EXECUTOR_SYSTEM_PROMPT.format(
-        claude_md=claude_md,
-        endpoint_docs=endpoint_docs,
-        date_context=_current_date_context(),
+    dynamic_block = (
+        f"## Current Date\n\n{_current_date_context()}\n\n"
+        f"## Authoritative Endpoint Documentation\n\n"
+        f"The following API contracts are the exact schemas for the endpoints relevant to this question. "
+        f"Use these as the definitive reference for request structure and available fields.\n\n"
+        f"{endpoint_docs}"
     )
+
+    return [
+        {
+            "type": "text",
+            "text": _EXECUTOR_STATIC_INSTRUCTIONS,
+            "cache_control": {"type": "ephemeral"},
+        },
+        {
+            "type": "text",
+            "text": f"## Domain Reference\n\n{claude_md}",
+            "cache_control": {"type": "ephemeral"},
+        },
+        {
+            "type": "text",
+            "text": dynamic_block,
+        },
+    ]
 
 
 def _write_log(
@@ -323,7 +345,7 @@ def _build_curl(method: str, url: str, payload: dict) -> str:
 
 def _execute_api_call(method: str, endpoint: str, payload: dict) -> dict:
     """Execute one API call against the live USAspending API and return results."""
-    url = f"{_USASPENDING_BASE_URL}{endpoint}"
+    url = f"{_USASPENDING_BASE_URL}{endpoint.rstrip('/')}"
     try:
         # verify=False: VPN/proxy SSL inspection injects a self-signed cert that isn't
         # in the system trust store. Safe here since we're calling a known government URL.
@@ -479,19 +501,18 @@ class AgenticSearchView(APIView):
 
         raw_text = executor_response.content[0].text.strip()
 
-        # Strip markdown code fences if present
-        if raw_text.startswith("```"):
-            lines = raw_text.splitlines()
-            lines = lines[1:] if lines[0].startswith("```") else lines
-            lines = lines[:-1] if lines and lines[-1].strip() == "```" else lines
-            raw_text = "\n".join(lines).strip()
+        # Extract the JSON object — handles leading prose, markdown fences, or trailing text
+        json_start = raw_text.find("{")
+        json_end = raw_text.rfind("}") + 1
+        if json_start != -1 and json_end > json_start:
+            raw_text = raw_text[json_start:json_end]
 
         try:
             parsed = json.loads(raw_text)
             answer = parsed.get("answer", raw_text)
             api_calls = parsed.get("api_calls", [])
         except json.JSONDecodeError:
-            answer = raw_text
+            answer = executor_response.content[0].text.strip()
             api_calls = []
 
         # Execute each API call and attach curl + live results
@@ -499,10 +520,13 @@ class AgenticSearchView(APIView):
             method = call.get("method", "POST").upper()
             endpoint = call.get("endpoint", "")
             payload = call.get("payload", {})
-            url = f"{_USASPENDING_BASE_URL}{endpoint}"
-
+            # Strip the base URL if the executor returned a full URL instead of a path
+            if endpoint.startswith(_USASPENDING_BASE_URL):
+                endpoint = endpoint[len(_USASPENDING_BASE_URL):]
+            endpoint_clean = endpoint.rstrip("/")
+            url = f"{_USASPENDING_BASE_URL}{endpoint_clean}"
             call["curl"] = _build_curl(method, url, payload)
-            call["results"] = _execute_api_call(method, endpoint, payload)
+            call["results"] = _execute_api_call(method, endpoint_clean, payload)
 
         total_latency_ms = int((time.monotonic() - t_start) * 1000)
         _write_log(
@@ -522,3 +546,293 @@ class AgenticSearchPageView(TemplateView):
     """Renders the agentic search chat interface at /agenticsearch/"""
 
     template_name = "agenticsearch.html"
+
+
+# ── Tool-use agentic search ────────────────────────────────────────────────────
+
+class AIModel(Enum):
+    CLAUDE_HAIKU = "claude-haiku-4-5-20251001"
+
+
+@dataclass
+class AIToolDescription:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+@dataclass
+class AITool:
+    description: AIToolDescription
+    function: Callable
+    logging: Callable = dc_field(
+        default=lambda tool_use: logger.info("Tool: %s for %s", tool_use.name, tool_use.input)
+    )
+
+
+class Location(PydanticBaseModel):
+    country: str
+    state: str | None = None
+    county: str | None = None
+    city: str | None = None
+    district_original: str | None = PydanticField(default=None, description="The congressional district at the time of the contract date.")
+    district_current: str | None = PydanticField(default=None, description="The current congressional district.")
+    zip_code: str | None = None
+
+
+class AdvancedSearchFilter(PydanticBaseModel):
+    keywords: list[str] | None = None
+    locations: list[Location] | None = PydanticField(default=None, description="Location responses from the search_for_location tool.")
+
+
+_TOOL_USE_SYSTEM_PROMPT = """You are a search assistant for USAspending.gov U.S. federal spending data.
+Use the available tools to find awards that match the user's question.
+When a specific location is mentioned, call search_for_location first to resolve it to a valid location object, then use those results in create_advanced_search_filter.
+After retrieving results, provide a clear, concise plain-English answer summarizing what you found."""
+
+_AWARD_SEARCH_FIELDS = [
+    "Award ID",
+    "Recipient Name",
+    "Start Date",
+    "End Date",
+    "Award Amount",
+    "Awarding Agency",
+    "Awarding Sub Agency",
+    "Contract Award Type",
+    "Award Type",
+    "Funding Agency",
+    "Funding Sub Agency",
+    "Primary Place of Performance",
+]
+
+
+def location_search(search_text: str) -> tuple[dict, dict]:
+    from usaspending_api.agenticsearch.location_data import COUNTRY_NAME_TO_CODE, STATE_CODES
+
+    endpoint = "/api/v2/autocomplete/location/"
+    payload = {"search_text": search_text, "limit": 20}
+    url = f"{_USASPENDING_BASE_URL}{endpoint}"
+    raw_results = _execute_api_call("POST", endpoint, payload)
+
+    # Normalize country names → ISO codes and state names → abbreviations so
+    # returned objects map directly to place_of_performance_locations fields.
+    normalized: dict[str, list] = {}
+    if raw_results.get("data") and isinstance(raw_results["data"].get("results"), dict):
+        for geo, items in raw_results["data"]["results"].items():
+            normalized[geo] = []
+            for item in items:
+                new_item = dict(item)
+                country_name = (item.get("country_name") or "").upper()
+                new_item["country"] = COUNTRY_NAME_TO_CODE.get(country_name, country_name)
+                state_name = (item.get("state_name") or "").title()
+                new_item["state"] = STATE_CODES.get(state_name) if state_name else None
+                normalized[geo].append(new_item)
+
+    api_call_record = {
+        "description": f"Location search for '{search_text}'",
+        "method": "POST",
+        "endpoint": endpoint,
+        "payload": payload,
+        "curl": _build_curl("POST", url, payload),
+        "results": raw_results,
+    }
+    return normalized if normalized else (raw_results.get("data") or {}), api_call_record
+
+
+def advanced_search(**kwargs) -> tuple[dict, dict]:
+    validated_filter = AdvancedSearchFilter(**kwargs).dict(exclude_none=True)
+
+    filters: dict = {"award_type_codes": kwargs.get("award_type_codes") or ["A", "B", "C", "D"]}
+    if validated_filter.get("keywords"):
+        filters["keywords"] = validated_filter["keywords"]
+    if validated_filter.get("locations"):
+        # Keep only the fields spending_by_award accepts in place_of_performance_locations.
+        allowed = {"country", "state", "county", "city", "district_original", "district_current", "zip_code"}
+        clean = [{k: v for k, v in loc.items() if k in allowed and v} for loc in validated_filter["locations"]]
+        if clean:
+            filters["place_of_performance_locations"] = clean
+
+    payload = {
+        "filters": filters,
+        "fields": _AWARD_SEARCH_FIELDS,
+        "limit": 10,
+        "order": "desc",
+        "sort": "Award Amount",
+    }
+    endpoint = "/api/v2/search/spending_by_award/"
+    url = f"{_USASPENDING_BASE_URL}{endpoint}"
+    result = _execute_api_call("POST", endpoint, payload)
+
+    api_call_record = {
+        "description": "Award search with advanced filters",
+        "method": "POST",
+        "endpoint": endpoint,
+        "payload": payload,
+        "curl": _build_curl("POST", url, payload),
+        "results": result,
+    }
+    return result.get("data") or {}, api_call_record
+
+
+search_for_location = AITool(
+    function=location_search,
+    logging=lambda tool_use: logger.info("📍 searching the location index for %s", tool_use.input.get("search_text")),
+    description=AIToolDescription(
+        name="search_for_location",
+        description=(
+            "Search the location index for a location. Returns structured location objects "
+            "that can be passed directly to the locations field of create_advanced_search_filter. "
+            "Always call this before using a location in create_advanced_search_filter."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "search_text": {
+                    "type": "string",
+                    "description": "Location name to search for (city, state, county, country, zip, etc.)",
+                }
+            },
+            "required": ["search_text"],
+        },
+    ),
+)
+
+create_advanced_search_filter = AITool(
+    function=advanced_search,
+    logging=lambda tool_use: logger.info(
+        "🔍 selecting filters:\n%s",
+        "\n".join(f"    - {k}: {v}" for k, v in tool_use.input.items()),
+    ),
+    description=AIToolDescription(
+        name="create_advanced_search_filter",
+        description=(
+            "Search USAspending for awards using advanced filters. "
+            "Returns awards sorted by amount descending. "
+            "To filter by location, use the objects returned by search_for_location."
+        ),
+        input_schema=AdvancedSearchFilter.schema(),
+    ),
+)
+
+
+class SearchAssistant:
+
+    def __init__(self, model: AIModel, tools: list[AITool], api_key: str):
+        self.model = model
+        self.tools = tools
+        self.client = anthropic.Anthropic(api_key=api_key)
+
+    def search(self, query: str, conversation_history: list | None = None) -> tuple[str, list[dict]]:
+        messages = []
+        for turn in (conversation_history or []):
+            role = turn.get("role", "")
+            content = turn.get("content", "")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": query})
+
+        api_calls: list[dict] = []
+
+        for _ in range(10):
+            response = self.client.messages.create(
+                model=self.model.value,
+                max_tokens=1024,
+                system=_TOOL_USE_SYSTEM_PROMPT,
+                tools=[dataclasses.asdict(tool.description) for tool in self.tools],
+                tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+                messages=messages,
+            )
+
+            if response.stop_reason != "tool_use":
+                break
+
+            tool_use = next(block for block in response.content if block.type == "tool_use")
+            tool = next(t for t in self.tools if t.description.name == tool_use.name)
+            tool.logging(tool_use)
+            result, api_call_record = tool.function(**tool_use.input)
+            api_calls.append(api_call_record)
+
+            messages.append({"role": "assistant", "content": response.content})
+            messages.append({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": tool_use.id,
+                    "content": json.dumps(result),
+                }],
+            })
+
+        final_text = next((block.text for block in response.content if block.type == "text"), "")
+        return final_text, api_calls
+
+
+class AgenticSearchToolView(APIView):
+    """
+    POST /api/v2/agenticsearch/tool/
+
+    Uses Claude's native tool-use API (via SearchAssistant) to iteratively
+    search USAspending — resolving locations then executing award searches —
+    before synthesizing a plain-English answer.
+
+    Request body:
+        question (str, required): Natural language question.
+        conversation_history (list, optional): Prior turns for multi-turn support.
+
+    Response:
+        answer (str): Plain-English answer.
+        routed_endpoints (list): Distinct endpoints called during the session.
+        api_calls (list): Each tool execution — method, endpoint, payload, curl, results.
+    """
+
+    def post(self, request):
+        question = request.data.get("question", "").strip()
+        if not question:
+            return Response({"error": "The 'question' field is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        conversation_history = request.data.get("conversation_history", [])
+        if not isinstance(conversation_history, list):
+            return Response({"error": "'conversation_history' must be a list."}, status=status.HTTP_400_BAD_REQUEST)
+
+        api_key = getattr(settings, "ANTHROPIC_API_KEY", "") or ""
+        if not api_key:
+            return Response(
+                {"error": "ANTHROPIC_API_KEY is not configured on the server."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        t_start = time.monotonic()
+        assistant = SearchAssistant(
+            model=AIModel.CLAUDE_HAIKU,
+            tools=[search_for_location, create_advanced_search_filter],
+            api_key=api_key,
+        )
+
+        try:
+            answer, api_calls = assistant.search(question, conversation_history)
+        except anthropic.APIStatusError as exc:
+            logger.exception("Anthropic API error (tool-use)")
+            _write_log(question, error=str(exc.message))
+            return Response({"error": f"AI service error: {exc.message}"}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception as exc:
+            logger.exception("Unexpected error in tool-use agentic search")
+            _write_log(question, error=str(exc))
+            return Response({"error": "An unexpected error occurred."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        total_latency_ms = int((time.monotonic() - t_start) * 1000)
+        routed_endpoints = list(dict.fromkeys(c["endpoint"] for c in api_calls))
+
+        # Log all calls (including intermediate autocomplete lookups) for observability.
+        _write_log(
+            question,
+            routed_endpoints=routed_endpoints,
+            answer=answer,
+            api_calls=api_calls,
+            total_latency_ms=total_latency_ms,
+        )
+
+        # Only surface the final spending_by_award call to the frontend —
+        # autocomplete lookups and intermediate 0-row attempts are internal steps.
+        search_calls = [c for c in api_calls if "spending_by_award" in c.get("endpoint", "")]
+        displayed_calls = [search_calls[-1]] if search_calls else []
+
+        return Response({"answer": answer, "api_calls": displayed_calls, "routed_endpoints": routed_endpoints})
