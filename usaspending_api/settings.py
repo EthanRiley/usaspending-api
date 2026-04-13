@@ -247,6 +247,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework_tracking",
     # Project applications
+    "usaspending_api.agenticsearch",
     "usaspending_api.accounts",
     "usaspending_api.agency",
     "usaspending_api.api_docs",
@@ -421,6 +422,9 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_L10N = True
 USE_TZ = True
+
+# Agentic Search — Anthropic API key for natural language search functionality
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/3.2/howto/static-files/
